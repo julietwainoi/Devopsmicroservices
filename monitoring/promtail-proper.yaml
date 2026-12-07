@@ -1,7 +1,23 @@
+# ============================================================================
+# PROMTAIL - Kubernetes-Native Approach (PRODUCTION READY)
+# ============================================================================
+# This configuration reads logs the Kubernetes way:
+# - Uses kubernetes_sd_configs to discover pods via K8s API
+# - Reads log files from /var/log/pods/ (where kubelet writes them)
+# - Works with any container runtime (Docker, containerd, CRI-O)
+#
+# Learning Points:
+# - Proper Kubernetes integration
+# - Automatic pod discovery
+# - Namespace filtering
+# - Label enrichment from pod metadata
+# - DaemonSet ensures one Promtail per node
+# ============================================================================
+
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: promtail-config
+  name: promtail-kubernetes
   namespace: monitoring
 data:
   promtail.yaml: |
@@ -16,21 +32,24 @@ data:
       - url: http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
     
     scrape_configs:
-      # Scrape Kubernetes pod logs
+      # ✅ Kubernetes-native log collection
       - job_name: kubernetes-pods
+        # Discover pods using Kubernetes API
         kubernetes_sd_configs:
           - role: pod
+        
+        # Transform discovered pod metadata into labels
         relabel_configs:
-          # Only scrape pods in default namespace (your microservices)
+          # Filter: Only collect logs from 'default' namespace
           - source_labels: [__meta_kubernetes_namespace]
             action: keep
             regex: default
           
-          # Add namespace label
+          # Add namespace as a label
           - source_labels: [__meta_kubernetes_namespace]
             target_label: namespace
           
-          # Add pod name label
+          # Add pod name as a label
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: pod
           
@@ -38,11 +57,12 @@ data:
           - source_labels: [__meta_kubernetes_pod_label_app]
             target_label: app
           
-          # Add container name
+          # Add container name as a label
           - source_labels: [__meta_kubernetes_pod_container_name]
             target_label: container
           
-          # Set the path to read logs from
+          # Set the file path to read logs from
+          # Kubernetes stores pod logs at: /var/log/pods/<namespace>_<pod-name>_<uid>/<container>/*.log
           - source_labels: [__meta_kubernetes_pod_uid, __meta_kubernetes_pod_container_name]
             target_label: __path__
             separator: /
@@ -51,14 +71,15 @@ data:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: promtail
+  name: promtail-kubernetes
   namespace: monitoring
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: promtail
+  name: promtail-kubernetes
 rules:
+  # Permissions to discover and read pod metadata
   - apiGroups: [""]
     resources: [nodes, nodes/proxy, services, endpoints, pods]
     verbs: [get, watch, list]
@@ -66,31 +87,35 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: promtail
+  name: promtail-kubernetes
 subjects:
   - kind: ServiceAccount
-    name: promtail
+    name: promtail-kubernetes
     namespace: monitoring
 roleRef:
   kind: ClusterRole
-  name: promtail
+  name: promtail-kubernetes
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: promtail
+  name: promtail-kubernetes
   namespace: monitoring
+  labels:
+    example: kubernetes-native-approach
 spec:
   selector:
     matchLabels:
-      app: promtail
+      app: promtail-kubernetes
   template:
     metadata:
       labels:
-        app: promtail
+        app: promtail-kubernetes
+      annotations:
+        description: "Production-ready Kubernetes log collection"
     spec:
-      serviceAccountName: promtail
+      serviceAccountName: promtail-kubernetes
       containers:
         - name: promtail
           image: grafana/promtail:2.9.0
@@ -98,19 +123,27 @@ spec:
           args:
             - -config.file=/etc/promtail/promtail.yaml
           volumeMounts:
+            # Mount ConfigMap with Promtail configuration
             - name: config
               mountPath: /etc/promtail
+            
+            # Mount host's /var/log to read pod logs
             - name: varlog
               mountPath: /var/log
               readOnly: true
+            
+            # Mount Docker container logs directory (for some runtimes)
             - name: varlibdockercontainers
               mountPath: /var/lib/docker/containers
               readOnly: true
+          
           env:
+            # Pass node name to Promtail
             - name: HOSTNAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+          
           resources:
             requests:
               cpu: 50m
@@ -118,16 +151,41 @@ spec:
             limits:
               cpu: 200m
               memory: 256Mi
+      
+      # Allow Promtail to run on all nodes (even with NoSchedule taint)
       tolerations:
         - effect: NoSchedule
           operator: Exists
+      
       volumes:
+        # ConfigMap volume
         - name: config
           configMap:
-            name: promtail-config
+            name: promtail-kubernetes
+        
+        # hostPath volumes to access node's log directories
         - name: varlog
           hostPath:
             path: /var/log
+        
         - name: varlibdockercontainers
           hostPath:
             path: /var/lib/docker/containers
+
+# ============================================================================
+# TO DEPLOY (production-ready):
+# kubectl apply -f promtail-proper.yaml
+#
+# TO CHECK STATUS:
+# kubectl get pods -n monitoring -l app=promtail-kubernetes
+# kubectl logs -n monitoring daemonset/promtail-kubernetes
+#
+# TO TEST LOG COLLECTION:
+# kubectl exec -n monitoring <promtail-pod> -- ls /var/log/pods/
+#
+# TO QUERY LOGS IN GRAFANA:
+# {namespace="default", app="auth-service"}
+#
+# TO REMOVE:
+# kubectl delete -f promtail-proper.yaml
+# ============================================================================

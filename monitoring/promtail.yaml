@@ -1,20 +1,41 @@
+# ============================================================================
+# PROMTAIL - Docker Socket Approach (DOES NOT WORK IN KUBERNETES)
+# ============================================================================
+# This configuration tries to read logs via Docker socket.
+# 
+# Why it fails in Kubernetes:
+# - Kubernetes abstracts container runtime (Docker, containerd, CRI-O)
+# - Container logs are managed by kubelet, not directly via Docker socket
+# - In kind clusters, container runtime is containerd, not Docker
+#
+# Learning Points:
+# - Shows older Docker-specific approach
+# - Demonstrates why understanding runtime matters
+# - Good example of "works in Docker Compose, fails in K8s"
+# ============================================================================
+
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: promtail-config
+  name: promtail-docker
+  namespace: monitoring
 data:
   promtail.yaml: |
     server:
       http_listen_port: 9080
       grpc_listen_port: 0
+    
     positions:
       filename: /tmp/positions.yaml
+    
     clients:
       - url: http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
+    
     scrape_configs:
+      # ❌ This approach doesn't work in Kubernetes
       - job_name: docker
         docker_sd_configs:
-          - host: unix:///var/run/docker.sock
+          - host: unix:///var/run/docker.sock  # ← Tries to use Docker socket
             refresh_interval: 5s
         relabel_configs:
           - source_labels: ['__meta_docker_container_name']
@@ -34,12 +55,13 @@ data:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: promtail
+  name: promtail-docker
+  namespace: monitoring
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: promtail
+  name: promtail-docker
 rules:
   - apiGroups: [""]
     resources: [nodes, nodes/proxy, services, endpoints, pods]
@@ -48,30 +70,35 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: promtail
+  name: promtail-docker
 subjects:
   - kind: ServiceAccount
-    name: promtail
+    name: promtail-docker
     namespace: monitoring
 roleRef:
   kind: ClusterRole
-  name: promtail
+  name: promtail-docker
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: promtail
+  name: promtail-docker
+  namespace: monitoring
+  labels:
+    example: docker-socket-approach
 spec:
   selector:
     matchLabels:
-      app: promtail
+      app: promtail-docker
   template:
     metadata:
       labels:
-        app: promtail
+        app: promtail-docker
+      annotations:
+        description: "Example showing Docker socket approach (doesn't work in K8s)"
     spec:
-      serviceAccountName: promtail
+      serviceAccountName: promtail-docker
       containers:
         - name: promtail
           image: grafana/promtail:2.9.0
@@ -79,7 +106,7 @@ spec:
           args:
             - -config.file=/etc/promtail/promtail.yaml
           volumeMounts:
-            - name: promtail-config
+            - name: config
               mountPath: /etc/promtail
             - name: docker-sock
               mountPath: /var/run/docker.sock
@@ -92,9 +119,21 @@ spec:
               cpu: 200m
               memory: 256Mi
       volumes:
-        - name: promtail-config
+        - name: config
           configMap:
-            name: promtail-config
+            name: promtail-docker
         - name: docker-sock
           hostPath:
             path: /var/run/docker.sock
+            type: Socket
+
+# ============================================================================
+# TO DEPLOY (for learning - will likely fail):
+# kubectl apply -f promtail.yaml
+#
+# TO CHECK WHY IT FAILS:
+# kubectl logs -n monitoring daemonset/promtail-docker
+#
+# TO REMOVE:
+# kubectl delete -f promtail.yaml
+# ============================================================================
