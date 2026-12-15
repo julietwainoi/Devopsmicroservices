@@ -1,84 +1,56 @@
-# RBAC for ArgoCD (Not GitHub Actions!)
-# ArgoCD needs permissions to deploy your applications
-
-# ============================================
-# ServiceAccount for ArgoCD Application Controller
-# ============================================
-# Note: ArgoCD typically creates its own ServiceAccount
-# But you can customize permissions here if needed
-
+# RBAC for Argo CD (not GitHub Actions)
+# These ClusterRoles replace the default Argo CD ones with the same names.
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: argocd-application-controller
   namespace: argocd
-
 ---
-# ============================================
-# ClusterRole for ArgoCD to manage all resources
-# ============================================
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: argocd-application-controller
 rules:
-# ── Full access to apps/deployments ──
+# Read everything, so Argo CD can compare Git with the cluster
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch"]
+# Write access only for what your apps deploy
 - apiGroups: ["apps"]
   resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
   verbs: ["*"]
-
-# ── Services, Endpoints, ConfigMaps, Secrets ──
 - apiGroups: [""]
-  resources: 
-    - "services"
-    - "endpoints"
-    - "configmaps"
-    - "secrets"
-    - "persistentvolumeclaims"
-    - "pods"
-    - "serviceaccounts"
+  resources: ["services", "endpoints", "configmaps", "secrets", "persistentvolumeclaims", "pods", "serviceaccounts", "limitranges", "resourcequotas"]
   verbs: ["*"]
-
-# ── Ingress, NetworkPolicy ──
 - apiGroups: ["networking.k8s.io"]
   resources: ["ingresses", "networkpolicies"]
   verbs: ["*"]
-
-# ── RBAC (ArgoCD needs to create roles for apps) ──
 - apiGroups: ["rbac.authorization.k8s.io"]
-  resources: ["roles", "rolebindings"]
+  resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
   verbs: ["*"]
-
-# ── Batch jobs ──
 - apiGroups: ["batch"]
   resources: ["jobs", "cronjobs"]
   verbs: ["*"]
-
-# ── Autoscaling ──
 - apiGroups: ["autoscaling"]
   resources: ["horizontalpodautoscalers"]
   verbs: ["*"]
-
-# ── Monitoring (Prometheus CRDs) ──
+- apiGroups: ["policy"]
+  resources: ["poddisruptionbudgets"]
+  verbs: ["*"]
 - apiGroups: ["monitoring.coreos.com"]
   resources: ["servicemonitors", "prometheusrules"]
   verbs: ["*"]
-
-# ── Namespaces ──
+- apiGroups: ["argoproj.io"]
+  resources: ["applications", "appprojects"]
+  verbs: ["*"]
 - apiGroups: [""]
   resources: ["namespaces"]
-  verbs: ["get", "list", "watch", "create"]
-
-# ── Events (for logging) ──
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
 - apiGroups: [""]
   resources: ["events"]
-  verbs: ["get", "list", "watch"]
-
+  verbs: ["create", "patch"]
 ---
-# ============================================
-# ClusterRoleBinding
-# ============================================
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -91,41 +63,29 @@ roleRef:
   kind: ClusterRole
   name: argocd-application-controller
   apiGroup: rbac.authorization.k8s.io
-
 ---
-# ============================================
-# ServiceAccount for ArgoCD Server
-# ============================================
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: argocd-server
   namespace: argocd
-
 ---
-# ============================================
-# ClusterRole for ArgoCD Server (UI/API)
-# ============================================
-# ArgoCD Server needs read access to show resources in UI
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: argocd-server
 rules:
-# ── Read-only access to all resources ──
+# The UI needs to view, edit and delete resources
 - apiGroups: ["*"]
   resources: ["*"]
-  verbs: ["get", "list", "watch"]
-
-# ── Can create/delete ArgoCd Applications ──
+  verbs: ["get", "list", "watch", "patch", "delete"]
 - apiGroups: ["argoproj.io"]
   resources: ["applications", "applicationsets", "appprojects"]
   verbs: ["*"]
-
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["create"]
 ---
-# ============================================
-# ClusterRoleBinding for ArgoCD Server
-# ============================================
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
